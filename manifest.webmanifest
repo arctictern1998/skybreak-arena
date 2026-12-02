@@ -1,0 +1,1 @@
+{"name": "SKYBREAK ARENA", "short_name": "SKYBREAK", "start_url": "./", "scope": "./", "display": "standalone", "orientation": "landscape", "background_color": "#101821", "theme_color": "#101821", "icons": [{"src": "icon.png", "sizes": "512x512", "type": "image/png"}]}
