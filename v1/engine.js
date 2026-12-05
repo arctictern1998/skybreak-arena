@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.module.js';
 import {GLTFLoader} from './vendor/GLTFLoader.js';
 import {clone as cloneRig} from './vendor/SkeletonUtils.js';
 
-const BUILD='1.0.0-alpha.1';
+const BUILD='1.0.0-alpha.2';
 const ASSETS={human:'https://v3b.fal.media/files/b/0ab5340f/MxdiszWS4cd_vt89hbal3_base_basic_pbr.glb',robot:'https://v3b.fal.media/files/b/0ab53411/2BQnHCqRE62R05QnR3ddu_base_basic_pbr.glb'};
 const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z), A=a=>V(...a);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -266,23 +266,44 @@ function createRenderer(bridge){
 
  const hitCache=new WeakMap();
  function cacheHitPose(a,b){
-  const bn=a.bones,local=k=>a.root.worldToLocal(bn[k].getWorldPosition(V())),shapes=[],scale=b.bodyType==='robot'?1:.88;
+  const bn=a.bones,local=k=>a.root.worldToLocal(bn[k].getWorldPosition(V())),shapes=[],scale=a.type==='robot'?1:.88;
   function seg(region,n1,n2,rx,rz,offset=0){
    if(!bn[n1]||!bn[n2])return;
    const p=local(n1),q=local(n2),d=q.clone().sub(p),L=d.length(),y=d.normalize();if(L<.001)return;
    let x=V(0,0,1).addScaledVector(y,-y.z);if(x.lengthSq()<.0001)x=V(1,0,0).addScaledVector(y,-y.x);x.normalize();const z=x.clone().cross(y).normalize();
    shapes.push({region,center:p.clone().add(q).multiplyScalar(.5).addScaledVector(y,offset),axes:[x,y,z],r:[rx*scale,Math.max(.025,L*.58),rz*scale]});
   }
-  seg('abdomen','pelvis','spine_02',.060,.10);seg('chest','spine_02','neck_01',.075,.115);seg('neck','neck_01','Head',.025,.027);
-  if(bn.Head)shapes.push({region:'head',center:local('Head').add(V(0,.030,0)),axes:[V(1,0,0),V(0,1,0),V(0,0,1)],r:[.062*scale,.064,.066*scale]});
-  for(let side of ['l','r']){
-   seg('upperArm','upperarm_'+side,'lowerarm_'+side,.037,.038);seg('forearm','lowerarm_'+side,'hand_'+side,.031,.031);seg('hand','hand_'+side,'middle_01_'+side,.029,.025);
-   seg('thigh','thigh_'+side,'calf_'+side,.051,.048);seg('shin','calf_'+side,'foot_'+side,.037,.034);seg('foot','foot_'+side,'ball_'+side,.037,.028);
+  // Five central and nine regions per side: 23 bone-driven ellipsoids.
+  // The region names retain the existing damage multipliers.
+  function joint(region,name,rx,ry,rz,offset=0){
+   const bone=bn[name];if(!bone)return;
+   const rotation=a.root.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
+   const axes=[V(1,0,0),V(0,1,0),V(0,0,1)].map(axis=>axis.applyQuaternion(rotation));
+   const center=local(name);
+   if(offset&&bn.neck_01&&name==='Head')center.addScaledVector(local('Head').sub(local('neck_01')).normalize(),offset);
+   shapes.push({region,center,axes,r:[rx*scale,ry,rz*scale]});
   }
-  hitCache.set(b,shapes);
+  joint('abdomen','pelvis',.085,.052,.080);
+  seg('abdomen','pelvis','spine_02',.060,.10);
+  seg('chest','spine_02','neck_01',.075,.115);
+  seg('neck','neck_01','Head',.025,.027);
+  joint('head','Head',.062,.064,.066,.030);
+  for(const side of ['l','r']){
+   joint('upperArm','upperarm_'+side,.044,.040,.043);
+   seg('upperArm','upperarm_'+side,'lowerarm_'+side,.037,.038);
+   joint('forearm','lowerarm_'+side,.031,.030,.031);
+   seg('forearm','lowerarm_'+side,'hand_'+side,.031,.031);
+   seg('hand','hand_'+side,'middle_01_'+side,.029,.025);
+   seg('thigh','thigh_'+side,'calf_'+side,.051,.048);
+   joint('shin','calf_'+side,.037,.035,.036);
+   seg('shin','calf_'+side,'foot_'+side,.037,.034);
+   seg('foot','foot_'+side,'ball_'+side,.037,.028);
+  }
+  if(shapes.length===23)hitCache.set(b,{shapes,frame:frameSeen});else hitCache.delete(b);
  }
  function hitShapes(b){
-  const a=hitCache.get(b);if(!a||!a.length||!b.alive)return null;
+  const cached=hitCache.get(b);if(!cached||cached.shapes.length!==23||!b.alive||bridge.state().quality==='compat'||frameSeen-cached.frame>1)return null;
+  const a=cached.shapes;
   const yaw=Math.PI/2-(b.a??b.replayA??0),q=new THREE.Quaternion().setFromAxisAngle(up,yaw),pos=V(b.x,b.z||0,b.y);
   return a.map((s,i)=>({part:s.region,partId:i,region:s.region,center:s.center.clone().applyQuaternion(q).add(pos).toArray(),axes:s.axes.map(v=>v.clone().applyQuaternion(q).toArray()),r:s.r.slice()}));
  }
@@ -311,8 +332,8 @@ function createRenderer(bridge){
   const anchor=V(({AR:.52,SMG:.53,SR:.57,SG:.54}[w.kind]||.52)*.38,-.239*.38,.10*.38).applyQuaternion(g.quaternion);
   g.position.copy(h).sub(anchor);g.position.y+=.007;
  }
- function animateActor(b,i,dt,state){
-  const type=b.bodyType==='robot'?'robot':'human',key=actorKey(b,i);
+ function animateActor(b,i,dt,state,hidden=false){
+  const type=b.bodyType==='robot'?'robot':'human',key=hidden?'local-player':actorKey(b,i);
   let a=actorMap.get(key);if(a&&(a.type!==type||a.revision!==revision)){disposeActor(a);actorMap.delete(key);a=null}
   if(!a){a=createActor(type);if(!a)return;actorMap.set(key,a)}
   a.seen=frameSeen;if(a.ragdoll&&(!b.corpse||(b.deathAge||0)<a.ragdoll.lastAge)){disposeActor(a);a=createActor(type);if(!a){actorMap.delete(key);return}actorMap.set(key,a);a.seen=frameSeen;}a.root.visible=!!(b.alive||b.corpse);if(!a.root.visible)return;
@@ -349,6 +370,7 @@ function createRenderer(bridge){
   }
   a.root.updateMatrixWorld(true);
   if(!b.corpse)cacheHitPose(a,b);
+  if(hidden){a.root.visible=false;return;}
   attachGun(a,b,state.weapons[b.slot||0]||state.weapons[0]);
  }
  function setupFP(w,aim,type){
@@ -390,6 +412,9 @@ function createRenderer(bridge){
   camera.aspect=aspect;camera.fov=THREE.MathUtils.radToDeg(2*Math.atan(Math.tan(fov/2)/aspect));camera.position.set(cam.x,eye,cam.y);camera.lookAt(cam.x+Math.cos(cam.a),eye,cam.y+Math.sin(cam.a));camera.updateProjectionMatrix();camera.projectionMatrix.elements[9]=2*clamp(cam.pitch||0,-st.H*.3,st.H*.3)/st.H;
   fpCamera.aspect=aspect;fpCamera.fov=THREE.MathUtils.radToDeg(2*Math.atan(Math.tan(st.FOV/2)/aspect));fpCamera.updateProjectionMatrix();
   actors.forEach((b,i)=>{if((b.alive||b.corpse)&&Math.hypot(b.x-cam.x,b.y-cam.y)<45)animateActor(b,i,dt,st)});
+  // Local first-person player uses the same animated skeleton as NPCs for
+  // incoming-hit queries, but is not drawn over the first-person camera.
+  if(!studio&&cam===st.player&&st.player?.alive)animateActor(st.player,-1,dt,st,true);
   for(const [k,a] of actorMap){if(a.seen!==frameSeen){disposeActor(a);actorMap.delete(k)}}
   fxPool.forEach((m,i)=>{let f=!studio&&st.fx[i],t=f?st.elapsed-f.t:1;m.visible=!!f&&t>=0&&t<.32;if(m.visible){m.position.set(f.x,f.z+t*.3,f.y);m.scale.setScalar(Math.max(.1,1-t/.32))}});
   holePool.forEach((m,i)=>{let h=!studio&&st.holes[st.holes.length-1-i];m.visible=!!h;if(h){m.position.set(h.point[0]+h.side*.003,h.point[1],h.point[2]);m.rotation.y=h.side*Math.PI/2;}});
