@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.module.js';
 import {GLTFLoader} from './vendor/GLTFLoader.js';
 import {clone as cloneRig} from './vendor/SkeletonUtils.js';
 
-const BUILD='1.0.0-alpha.3';
+const BUILD='1.0.0-alpha.4';
 const ASSETS={human:'https://v3b.fal.media/files/b/0ab5340f/MxdiszWS4cd_vt89hbal3_base_basic_pbr.glb',robot:'https://v3b.fal.media/files/b/0ab53411/2BQnHCqRE62R05QnR3ddu_base_basic_pbr.glb'};
 const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z), A=a=>V(...a);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -318,12 +318,12 @@ function createRenderer(bridge){
   const age=Math.max(0,b.deathAge||0),dead=!!b.corpse,death=smooth(age/.76),relax=dead?smooth(age/.30):0;
   const speed=clamp(b.animSpeed??b.speed??b.replaySpeed??0,0,13)*(1-relax);
   const phase=b.visualPhase??0,clock=b.motionClock??0;
-  const face=b.a??b.replayA??0,move=b.animMoveA??b.replayMoveA??b.moveA??face,rel=move-face;
+  const face=b.a??b.replayA??0,move=b.stance==='slide'&&Math.hypot(b.slideX||0,b.slideY||0)>.1?Math.atan2(b.slideY,b.slideX):(b.animMoveA??b.replayMoveA??b.moveA??face),rel=move-face;
   const dir=V(-Math.sin(rel),0,Math.cos(rel));
   const stance=b.stance||'stand',air=(b.z||0)>.015&&!dead;
   const goal={crouch:+(stance==='crouch'),slide:+(stance==='slide'),prone:+(stance==='prone'),air:+air};
   if(!t.blend||dead||b.studio&&a.lastStudioPose!==stance)t.blend={...goal};
-  else for(const k of Object.keys(goal))t.blend[k]+=(goal[k]-t.blend[k])*(1-Math.exp(-Math.max(0,dt)*(k==='slide'?21:15)));
+  else for(const k of Object.keys(goal))t.blend[k]+=(goal[k]-t.blend[k])*(1-Math.exp(-Math.max(0,dt)*(k==='slide'?(goal.slide?36:17):15)));
   a.lastStudioPose=stance;
   const w=t.blend,slide=w.slide*(1-relax),prone=w.prone*(1-relax),crouch=w.crouch*(1-slide)*(1-prone);
   const run=smooth((speed-5.0)/4.8),moving=smooth(speed/.65)*(1-slide)*(1-prone)*(1-w.air);
@@ -339,7 +339,9 @@ function createRenderer(bridge){
    const foot=V(pts.pelvis.x+leg.x,leg.ankle,pts.pelvis.z+leg.z);
    foot.addScaledVector(dir,travel);if(swing)foot.y+=Math.pow(Math.sin(Math.PI*q),1.7)*lift;
    // Feet lead the body during a slide; one leg is extended and the other bent.
-   const slideFoot=V(pts.pelvis.x+leg.side*.085,leg.ankle,pts.pelvis.z).addScaledVector(dir,i===0?.285:.145);
+   const slideSide=V(dir.z,0,-dir.x);
+   const slideFoot=pts.pelvis.clone().addScaledVector(slideSide,leg.side*(i===0?.080:.115)).addScaledVector(dir,i===0?.345:.225);
+   slideFoot.y=leg.ankle;
    foot.lerp(slideFoot,slide);
    foot.lerp(V(pts.pelvis.x+leg.side*.075,leg.ankle,pts.pelvis.z-.265),prone);
    if(w.air>0){foot.y+=(i===0?.085:.12)*w.air;foot.z+=(i===0?.045:-.045)*w.air;}
@@ -347,9 +349,11 @@ function createRenderer(bridge){
    feet[side]=foot;
   }
   const hip=pts.pelvis.clone();
-  hip.y-=.025*gait+.008*gait*Math.cos(phase*2)+.135*crouch+.235*slide+.270*prone+.042*w.air;
+  hip.y-=.025*gait+.008*gait*Math.cos(phase*2)+.135*crouch+.270*prone+.042*w.air;
+  // Absolute low seated target: 0.080 grid = 16 cm above the ground.
+  hip.y+=(.080-hip.y)*slide;
   hip.y-=dead?.11*smooth(age/.20)*(1-.48*death):0;
-  hip.addScaledVector(dir,.025*run*gait-.04*slide);
+  hip.addScaledVector(dir,.025*run*gait-.055*slide);
   // Lower pelvis if necessary so every stance/support foot stays within leg reach.
   for(const side of ['l','r']){
    const leg=t.legs[side],foot=feet[side],offset=pts['thigh_'+side].clone().sub(pts.pelvis),h=hip.clone().add(offset);
@@ -357,22 +361,26 @@ function createRenderer(bridge){
    const ymax=foot.y+Math.sqrt(Math.max(.006,(leg.length*.985)**2-dx*dx-dz*dz))-offset.y;
    hip.y=Math.min(hip.y,ymax);
   }
-  hip.y=Math.max(.11,hip.y);
+  hip.y=Math.max(.11*(1-slide)+.075*slide,hip.y);
   setBonePoint(a,'pelvis',hip);
   // Compact torso and level head: no exaggerated counter-rotation or vertical bouncing.
-  const lean=V(0,1,0).addScaledVector(dir,(.045+.135*run)*gait+.19*crouch-.35*slide);
+  const lean=V(0,1,0).addScaledVector(dir,(.045+.135*run)*gait+.19*crouch);
+  // Recline the torso ~45 degrees at full slide while keeping the gaze forward.
+  lean.lerp(V(0,1,0).addScaledVector(dir,-1.12).normalize(),slide);
   lean.z+=.8*prone;lean.x+=Math.sin(phase)*.025*gait;
   lean.normalize();
   for(const [k,next] of [['pelvis','spine_01'],['spine_01','spine_02'],['spine_02','spine_03'],['spine_03','neck_01']]){
    const original=pts[next].clone().sub(pts[k]).normalize();
-   aimBone(a,k,next,original.lerp(lean,k==='pelvis'?.20:.56));
+   aimBone(a,k,next,original.lerp(lean,k==='pelvis'?.20+.55*slide:.56+.40*slide));
   }
   aimBone(a,'neck_01','Head',V(0,1,prone*.45));
   for(const side of ['l','r']){
-   const leg=t.legs[side],pole=V(0,0,1).addScaledVector(dir,slide*.7).add(V(leg.side*.09,0,0));
+   const leg=t.legs[side],pole=V(0,0,1).add(V(leg.side*.09,0,0));
+   // Bend the trailing knee outward rather than lifting it toward the chest.
+   pole.lerp(V(dir.z*leg.side*.90,.65,-dir.x*leg.side*.90),slide);
    limb(a,'thigh_'+side,'calf_'+side,'foot_'+side,feet[side],pole);
    const toeDir=V(0,0,1).addScaledVector(dir,slide*.3);
-   toeDir.y=slide*.10+prone*.40;
+   toeDir.y=slide*.04+prone*.40;
    aimBone(a,'foot_'+side,'ball_'+side,toeDir);
   }
   // Keep both hands near a rifle-ready position. Arms no longer pump like
