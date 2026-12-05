@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.module.js';
 import {GLTFLoader} from './vendor/GLTFLoader.js';
 import {clone as cloneRig} from './vendor/SkeletonUtils.js';
 
-const BUILD='1.0.0-alpha.2';
+const BUILD='1.0.0-alpha.3';
 const ASSETS={human:'https://v3b.fal.media/files/b/0ab5340f/MxdiszWS4cd_vt89hbal3_base_basic_pbr.glb',robot:'https://v3b.fal.media/files/b/0ab53411/2BQnHCqRE62R05QnR3ddu_base_basic_pbr.glb'};
 const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z), A=a=>V(...a);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -10,9 +10,9 @@ const smooth=x=>{x=clamp(x,0,1);return x*x*(3-2*x)};
 const up=V(0,1,0),forward=V(1,0,0);
 const MAIN=['pelvis','spine_01','spine_02','spine_03','neck_01','Head','clavicle_l','upperarm_l','lowerarm_l','hand_l','clavicle_r','upperarm_r','lowerarm_r','hand_r','thigh_l','calf_l','foot_l','ball_l','thigh_r','calf_r','foot_r','ball_r'];
 const NEXT={pelvis:'spine_01',spine_01:'spine_02',spine_02:'spine_03',spine_03:'neck_01',neck_01:'Head',clavicle_l:'upperarm_l',clavicle_r:'upperarm_r',upperarm_l:'lowerarm_l',upperarm_r:'lowerarm_r',lowerarm_l:'hand_l',lowerarm_r:'hand_r',hand_l:'middle_01_l',hand_r:'middle_01_r',thigh_l:'calf_l',thigh_r:'calf_r',calf_l:'foot_l',calf_r:'foot_r',foot_l:'ball_l',foot_r:'ball_r'};
-const CLIPS={idle:'Idle_Loop',walk:'Walk_Loop',jog:'Jog_Fwd_Loop',run:'Sprint_Loop',crouchIdle:'Crouch_Idle_Loop',crouch:'Crouch_Fwd_Loop',jump:'Jump_Loop',land:'Jump_Land',slide:'Roll',prone:'Crouch_Idle_Loop',aim:'Pistol_Idle_Loop',reload:'Pistol_Reload',death:'Death01'};
+const CLIPS={idle:'Idle_Loop',walk:'Walk_Loop',jog:'Jog_Fwd_Loop',run:'Sprint_Loop',crouchIdle:'Crouch_Idle_Loop',crouch:'Crouch_Fwd_Loop',jump:'Jump_Loop',land:'Jump_Land',prone:'Crouch_Idle_Loop',aim:'Pistol_Idle_Loop',reload:'Pistol_Reload',death:'Death01'};
 const loader=new GLTFLoader();
-const status={engine:'Three.js r170',physics:window.CANNON?'Cannon 0.6.2':'authored death fallback',motion:'loading',human:'loading',robot:'loading'};
+const status={engine:'Three.js r170',physics:'controlled fall / ground contact',motion:'loading',human:'loading',robot:'loading'};
 let motion=null,templates={},revision=0;
 const findSkin=o=>{let m=null;o.traverse(x=>{if(!m&&x.isSkinnedMesh)m=x});return m};
 const mapBones=s=>Object.fromEntries(s.bones.map(b=>[b.name,b]));
@@ -141,64 +141,6 @@ function makeLights(scene){
  scene.add(new THREE.HemisphereLight(0xc7e3ff,0x5e4f39,2.15));
  let l=new THREE.DirectionalLight(0xffead0,3.0);l.position.set(-8,15,-9);scene.add(l);
  let rim=new THREE.DirectionalLight(0x86baff,1.1);rim.position.set(7,5,12);scene.add(rim);
-}
-
-// Articulated rigid-body death: 13 bodies, cone/twist joints, gravity and
-// collision with the ground and nearby existing gameplay wall cells.
-// Existing gameplay remains deterministic; this is a presentation-only simulation.
-function makeRagdoll(actor,b,map){
- const C=window.CANNON;if(!C)return null;
- const world=new C.World();world.gravity.set(0,-4.905,0);world.broadphase=new C.NaiveBroadphase();world.solver.iterations=12;world.solver.tolerance=.002;
- world.defaultContactMaterial.friction=.62;world.defaultContactMaterial.restitution=.025;
- const cv=v=>new C.Vec3(v.x,v.y,v.z),cq=q=>new C.Quaternion(q.x,q.y,q.z,q.w),tv=v=>V(v.x,v.y,v.z),tq=q=>new THREE.Quaternion(q.x,q.y,q.z,q.w);
- function staticBox(x,y,z,half){const p=new C.Body({mass:0,position:new C.Vec3(x,y,z),collisionFilterGroup:1,collisionFilterMask:2});p.addShape(new C.Box(new C.Vec3(...half)));world.addBody(p)}
- staticBox(b.x,-.12,b.y,[2.7,.12,2.7]);
- for(let z=Math.max(0,Math.floor(b.y)-2);z<=Math.min(map.length-1,Math.floor(b.y)+2);z++)for(let x=Math.max(0,Math.floor(b.x)-2);x<=Math.min(map[z].length-1,Math.floor(b.x)+2);x++)if(map[z][x])staticBox(x+.5,.5,z+.5,[.5,.5,.5]);
- actor.root.updateMatrixWorld(true);
- const items=[],by={},radius=b.bodyType==='robot'?1.08:.94;
- const defs=[
- ['pelvis','spine_01',null,.080,.064,3.3,1.2],
- ['spine_02','neck_01','pelvis',.096,.075,4.0,.85],
- ['Head',null,'spine_02',.057,.057,1.0,.65],
- ['upperarm_l','lowerarm_l','spine_02',.036,.033,.82,1.7],
- ['lowerarm_l','hand_l','upperarm_l',.028,.026,.63,1.4],
- ['upperarm_r','lowerarm_r','spine_02',.036,.033,.82,1.7],
- ['lowerarm_r','hand_r','upperarm_r',.028,.026,.63,1.4],
- ['thigh_l','calf_l','pelvis',.053,.047,1.8,1.1],
- ['calf_l','foot_l','thigh_l',.037,.035,1.2,1.4],
- ['foot_l','ball_l','calf_l',.036,.029,.5,.65],
- ['thigh_r','calf_r','pelvis',.053,.047,1.8,1.1],
- ['calf_r','foot_r','thigh_r',.037,.035,1.2,1.4],
- ['foot_r','ball_r','calf_r',.036,.029,.5,.65]];
- const fallYaw=(b.a??0)+(b.fallDirection??Math.PI),moveYaw=b.animMoveA??b.replayMoveA??b.a??0,vel=clamp((b.animSpeed||0)*.20,0,1.2);
- const impulse=V(Math.cos(fallYaw)*.38+Math.cos(moveYaw)*vel,-.20,Math.sin(fallYaw)*.38+Math.sin(moveYaw)*vel);
- for(const [name,child,parent,rx,rz,mass,limit] of defs){
-  const bone=actor.bones[name];if(!bone)throw Error('missing ragdoll bone '+name);
-  const a=bonePos(bone),end=child&&actor.bones[child]?bonePos(actor.bones[child]):a.clone().add(V(0,.075,0));
-  const axis=end.clone().sub(a),len=Math.max(.055,axis.length()),mid=a.clone().add(end).multiplyScalar(.5);
-  const q=new THREE.Quaternion().setFromUnitVectors(up,axis.normalize()),body=new C.Body({mass,position:cv(mid),quaternion:cq(q),linearDamping:.31,angularDamping:.60,collisionFilterGroup:2,collisionFilterMask:1});
-  if(name==='Head')body.addShape(new C.Sphere(rx*radius));else body.addShape(new C.Box(new C.Vec3(rx*radius,Math.max(.025,len*.47),rz*radius)));
-  body.velocity.copy(cv(impulse.clone().multiplyScalar(name==='pelvis'?1:.83)));body.angularVelocity.set(Math.sin(fallYaw)*.95,0,-Math.cos(fallYaw)*.95);world.addBody(body);
-  const inv=q.clone().invert(),offset=a.clone().sub(mid).applyQuaternion(inv),rotation=inv.clone().multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
-  let item={name,bone,body,offset,rotation,depth:0};for(let p=bone.parent;p;p=p.parent)item.depth++;
-  items.push(item);by[name]=item;
-  if(parent&&by[parent]){
-   let pa=by[parent].body,pb=body,anchor=cv(a),pivotA=new C.Vec3(),pivotB=new C.Vec3();pa.pointToLocalFrame(anchor,pivotA);pb.pointToLocalFrame(anchor,pivotB);
-   let shared=axis.clone().normalize(),axisA=shared.clone().applyQuaternion(tq(pa.quaternion).invert()),axisB=shared.clone().applyQuaternion(q.clone().invert());
-   const joint=new C.ConeTwistConstraint(pa,pb,{pivotA,pivotB,axisA:cv(axisA),axisB:cv(axisB),angle:limit,twistAngle:.85,maxForce:1200,collideConnected:false});world.addConstraint(joint);
-  }
- }
- items.sort((a,b)=>a.depth-b.depth);
- return {world,items,acc:0,lastAge:b.deathAge||0,elapsed:0,apply(dt){
-  this.acc+=clamp(dt,0,.05);
-  for(let i=0;this.acc>=1/60&&i<4;i++){world.step(1/60);this.acc-=1/60;this.elapsed+=1/60}
-  for(const item of items){
-   const {bone,body,offset,rotation}=item,q=tq(body.quaternion),p=tv(body.position).add(offset.clone().applyQuaternion(q)),rot=q.multiply(rotation);
-   if(![p.x,p.y,p.z,rot.x,rot.y,rot.z,rot.w].every(Number.isFinite)||p.distanceTo(actor.root.position)>3.5)throw Error('ragdoll unstable');
-   bone.parent.updateWorldMatrix(true,false);bone.position.copy(bone.parent.worldToLocal(p));
-   bone.quaternion.copy(bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(rot));bone.updateMatrixWorld(true);
-  }
- }};
 }
 
 function createRenderer(bridge){
@@ -332,44 +274,161 @@ function createRenderer(bridge){
   const anchor=V(({AR:.52,SMG:.53,SR:.57,SG:.54}[w.kind]||.52)*.38,-.239*.38,.10*.38).applyQuaternion(g.quaternion);
   g.position.copy(h).sub(anchor);g.position.y+=.007;
  }
+
+ // Tactical locomotion. All dimensions are actor-local grid units (2m per cell).
+ // The skeleton's actual limb lengths are preserved; targets use two-bone IK.
+ function localPoint(a,k){return a.root.worldToLocal(a.bones[k].getWorldPosition(V()));}
+ function worldDir(a,v){return v.clone().applyQuaternion(a.root.getWorldQuaternion(new THREE.Quaternion()));}
+ function setBonePoint(a,k,p){const b=a.bones[k];if(!b)return;b.parent.updateWorldMatrix(true,false);b.position.copy(b.parent.worldToLocal(a.root.localToWorld(p.clone())));b.updateMatrixWorld(true);}
+ function aimBone(a,k,next,d){if(!a.bones[k]||!a.bones[next]||d.lengthSq()<1e-8)return;orientBone(a.bones[k],a.bones[next],worldDir(a,d));}
+ function limb(a,upper,lower,end,target,pole){
+  if(!a.bones[upper]||!a.bones[lower]||!a.bones[end])return;
+  const h=localPoint(a,upper),k=localPoint(a,lower),f=localPoint(a,end);
+  const L=h.distanceTo(k),M=k.distanceTo(f);if(L<.005||M<.005)return;
+  const delta=target.clone().sub(h),raw=delta.length();if(raw<.00001)return;
+  const n=delta.multiplyScalar(1/raw),D=clamp(raw,Math.abs(L-M)+.001,(L+M)*.995);
+  const d=(L*L-M*M+D*D)/(2*D),height=Math.sqrt(Math.max(0,L*L-d*d));
+  let p=pole.clone().addScaledVector(n,-pole.dot(n));
+  if(p.lengthSq()<.00001)p=V(1,0,0).addScaledVector(n,-n.x);
+  p.normalize();
+  const joint=h.clone().addScaledVector(n,d).addScaledVector(p,height),tip=h.clone().addScaledVector(n,D);
+  aimBone(a,upper,lower,joint.clone().sub(h));
+  aimBone(a,lower,end,tip.sub(localPoint(a,lower)));
+ }
+ function prepareTactical(a){
+  a.root.updateMatrixWorld(true);
+  const bn=a.bones,rest={};
+  for(const [name,b] of Object.entries(bn))rest[name]={p:b.position.clone(),q:b.quaternion.clone(),s:b.scale.clone()};
+  const points={};for(const k of MAIN)if(bn[k])points[k]=localPoint(a,k);
+  const legs={};
+  for(const side of ['l','r']){
+   const hip=points['thigh_'+side],knee=points['calf_'+side],ankle=points['foot_'+side],toe=points['ball_'+side];
+   legs[side]={length:hip.distanceTo(knee)+knee.distanceTo(ankle),side:Math.sign(hip.x-points.pelvis.x)|| (side==='l'?-1:1),ankle:clamp(ankle.y, .025,.075),x:ankle.x-points.pelvis.x,z:ankle.z-points.pelvis.z,toe:toe.clone().sub(ankle)};
+  }
+  a.tactical={rest,points,legs,blend:null};
+ }
+ function restoreTactical(a){
+  a.rig.rotation.set(0,0,0);a.rig.position.set(0,0,0);
+  for(const [name,v] of Object.entries(a.tactical.rest)){const b=a.bones[name];b.position.copy(v.p);b.quaternion.copy(v.q);b.scale.copy(v.s);}
+  a.root.updateMatrixWorld(true);
+ }
+ function tacticalMotion(a,b,dt,state){
+  const t=a.tactical,pts=t.points,bn=a.bones;
+  restoreTactical(a);
+  const age=Math.max(0,b.deathAge||0),dead=!!b.corpse,death=smooth(age/.76),relax=dead?smooth(age/.30):0;
+  const speed=clamp(b.animSpeed??b.speed??b.replaySpeed??0,0,13)*(1-relax);
+  const phase=b.visualPhase??0,clock=b.motionClock??0;
+  const face=b.a??b.replayA??0,move=b.animMoveA??b.replayMoveA??b.moveA??face,rel=move-face;
+  const dir=V(-Math.sin(rel),0,Math.cos(rel));
+  const stance=b.stance||'stand',air=(b.z||0)>.015&&!dead;
+  const goal={crouch:+(stance==='crouch'),slide:+(stance==='slide'),prone:+(stance==='prone'),air:+air};
+  if(!t.blend||dead||b.studio&&a.lastStudioPose!==stance)t.blend={...goal};
+  else for(const k of Object.keys(goal))t.blend[k]+=(goal[k]-t.blend[k])*(1-Math.exp(-Math.max(0,dt)*(k==='slide'?21:15)));
+  a.lastStudioPose=stance;
+  const w=t.blend,slide=w.slide*(1-relax),prone=w.prone*(1-relax),crouch=w.crouch*(1-slide)*(1-prone);
+  const run=smooth((speed-5.0)/4.8),moving=smooth(speed/.65)*(1-slide)*(1-prone)*(1-w.air);
+  const gait=moving*(1-.38*crouch);
+  const stepHalf=(.035+.11*smooth(speed/6.9)+.028*run)*gait;
+  const lift=(.022+.033*run)*gait;
+  const support=.58-.17*run;
+  const feet={};
+  for(const [i,side] of ['l','r'].entries()){
+   const leg=t.legs[side],u=((phase/(2*Math.PI)+i*.5)%1+1)%1;
+   const swing=u>=support,q=swing?(u-support)/(1-support):u/support;
+   const travel=swing?-stepHalf+2*stepHalf*smooth(q):stepHalf-2*stepHalf*q;
+   const foot=V(pts.pelvis.x+leg.x,leg.ankle,pts.pelvis.z+leg.z);
+   foot.addScaledVector(dir,travel);if(swing)foot.y+=Math.pow(Math.sin(Math.PI*q),1.7)*lift;
+   // Feet lead the body during a slide; one leg is extended and the other bent.
+   const slideFoot=V(pts.pelvis.x+leg.side*.085,leg.ankle,pts.pelvis.z).addScaledVector(dir,i===0?.285:.145);
+   foot.lerp(slideFoot,slide);
+   foot.lerp(V(pts.pelvis.x+leg.side*.075,leg.ankle,pts.pelvis.z-.265),prone);
+   if(w.air>0){foot.y+=(i===0?.085:.12)*w.air;foot.z+=(i===0?.045:-.045)*w.air;}
+   if(dead){foot.lerp(V(pts.pelvis.x+leg.side*.075,leg.ankle,pts.pelvis.z+(i===0?.05:-.035)),relax);}
+   feet[side]=foot;
+  }
+  const hip=pts.pelvis.clone();
+  hip.y-=.025*gait+.008*gait*Math.cos(phase*2)+.135*crouch+.235*slide+.270*prone+.042*w.air;
+  hip.y-=dead?.11*smooth(age/.20)*(1-.48*death):0;
+  hip.addScaledVector(dir,.025*run*gait-.04*slide);
+  // Lower pelvis if necessary so every stance/support foot stays within leg reach.
+  for(const side of ['l','r']){
+   const leg=t.legs[side],foot=feet[side],offset=pts['thigh_'+side].clone().sub(pts.pelvis),h=hip.clone().add(offset);
+   const dx=h.x-foot.x,dz=h.z-foot.z;
+   const ymax=foot.y+Math.sqrt(Math.max(.006,(leg.length*.985)**2-dx*dx-dz*dz))-offset.y;
+   hip.y=Math.min(hip.y,ymax);
+  }
+  hip.y=Math.max(.11,hip.y);
+  setBonePoint(a,'pelvis',hip);
+  // Compact torso and level head: no exaggerated counter-rotation or vertical bouncing.
+  const lean=V(0,1,0).addScaledVector(dir,(.045+.135*run)*gait+.19*crouch-.35*slide);
+  lean.z+=.8*prone;lean.x+=Math.sin(phase)*.025*gait;
+  lean.normalize();
+  for(const [k,next] of [['pelvis','spine_01'],['spine_01','spine_02'],['spine_02','spine_03'],['spine_03','neck_01']]){
+   const original=pts[next].clone().sub(pts[k]).normalize();
+   aimBone(a,k,next,original.lerp(lean,k==='pelvis'?.20:.56));
+  }
+  aimBone(a,'neck_01','Head',V(0,1,prone*.45));
+  for(const side of ['l','r']){
+   const leg=t.legs[side],pole=V(0,0,1).addScaledVector(dir,slide*.7).add(V(leg.side*.09,0,0));
+   limb(a,'thigh_'+side,'calf_'+side,'foot_'+side,feet[side],pole);
+   const toeDir=V(0,0,1).addScaledVector(dir,slide*.3);
+   toeDir.y=slide*.10+prone*.40;
+   aimBone(a,'foot_'+side,'ball_'+side,toeDir);
+  }
+  // Keep both hands near a rifle-ready position. Arms no longer pump like
+  // unarmed sprint clips, and the head remains aimed forward.
+  const neck=localPoint(a,'neck_01'),right=localPoint(a,'upperarm_r'),left=localPoint(a,'upperarm_l');
+  const rsign=Math.sign(right.x-left.x)||1;
+  const weapon=state.weapons[b.slot||0]||state.weapons[0],kind=weapon.kind;
+  const supportDistance=({AR:.103,SMG:.046,SR:.114,SG:.106})[kind]||.10;
+  const low=(b.sprinting&&!b.ads?.042:0)*gait;
+  const grip=V(neck.x+rsign*.048,neck.y-(b.ads?.075:.118)-low,neck.z+.115);
+  grip.y+=Math.sin(phase*2)*.003*gait;
+  const supportHand=grip.clone().add(V(-rsign*.084,.013,supportDistance));
+  const reload=!!(b.reload||b.reloading)&&!dead,rp=clamp(b.reloadProgress??(b.reloading?1-(b.reloading-state.elapsed)/(weapon.reload||1):0),0,1);
+  if(reload){const arc=Math.sin(Math.PI*rp);supportHand.y-=.085*arc;supportHand.z-=.06*arc;supportHand.x-=rsign*.015*arc;}
+  for(const [side,shoulder,hand] of [['r',right,grip],['l',left,supportHand]]){
+   const sign=side==='r'?rsign:-rsign;
+   const restHand=shoulder.clone().add(V(sign*.055,-.22, .018));
+   if(b.inspection)hand.copy(restHand).add(V(0,0,Math.sin(phase+(side==='l'?Math.PI:0))*.025*gait));
+   if(dead)hand.lerp(restHand.clone().add(V(sign*.045,.035,.035)),relax);
+   limb(a,'upperarm_'+side,'lowerarm_'+side,'hand_'+side,hand,V(sign*.45,-1,.12));
+   if(bn['middle_01_'+side])aimBone(a,'hand_'+side,'middle_01_'+side,b.inspection||dead?V(sign*.1,-1,.12):V(0,-.82,.30));
+  }
+  a.root.updateMatrixWorld(true);
+  if(dead){
+   // Directional, damped collapse. No live ragdoll handover or repeated impulse.
+   const fall=smooth((age-.06)/.70),dir=V(-Math.sin(b.fallDirection??Math.PI),0,Math.cos(b.fallDirection??Math.PI)),axis=up.clone().cross(dir).normalize();
+   const q=new THREE.Quaternion().setFromAxisAngle(axis,fall*Math.PI*.49);
+   const pivot=localPoint(a,'pelvis');
+   a.rig.quaternion.copy(q);
+   a.rig.position.copy(pivot.clone().sub(pivot.clone().applyQuaternion(q)));
+   a.rig.position.addScaledVector(dir,.10*fall*clamp(b.fallReach??1,.45,1));
+   a.rig.position.y-=fall*Math.max(0,pivot.y-.065)+(b.z||0)*death;
+   a.root.updateMatrixWorld(true);
+   const supports=[['Head',.067],['pelvis',.069],['spine_03',.07],['upperarm_l',.039],['upperarm_r',.039],['lowerarm_l',.032],['lowerarm_r',.032],['calf_l',.037],['calf_r',.037],['foot_l',.029],['foot_r',.029],['ball_l',.018],['ball_r',.018]];
+   let floor=Infinity;for(const [k,r] of supports)if(bn[k])floor=Math.min(floor,localPoint(a,k).y-r+(b.z||0));
+   if(Number.isFinite(floor)){if(floor<0)a.rig.position.y-=floor;else a.rig.position.y-=floor*smooth((age-.40)/.33);}
+  }
+  a.root.updateMatrixWorld(true);
+ }
+
  function animateActor(b,i,dt,state,hidden=false){
   const type=b.bodyType==='robot'?'robot':'human',key=hidden?'local-player':actorKey(b,i);
-  let a=actorMap.get(key);if(a&&(a.type!==type||a.revision!==revision)){disposeActor(a);actorMap.delete(key);a=null}
-  if(!a){a=createActor(type);if(!a)return;actorMap.set(key,a)}
-  a.seen=frameSeen;if(a.ragdoll&&(!b.corpse||(b.deathAge||0)<a.ragdoll.lastAge)){disposeActor(a);a=createActor(type);if(!a){actorMap.delete(key);return}actorMap.set(key,a);a.seen=frameSeen;}a.root.visible=!!(b.alive||b.corpse);if(!a.root.visible)return;
+  let a=actorMap.get(key);
+  if(a&&(a.type!==type||a.revision!==revision||a.wasCorpse!==undefined&&a.wasCorpse!==!!b.corpse)){disposeActor(a);actorMap.delete(key);a=null;}
+  if(!a){a=createActor(type);if(!a)return;actorMap.set(key,a);prepareTactical(a);}
+  a.wasCorpse=!!b.corpse;a.seen=frameSeen;a.root.visible=!!(b.alive||b.corpse);if(!a.root.visible)return;
   a.root.position.set(b.x,b.z||0,b.y);a.root.rotation.set(0,Math.PI/2-(b.a??b.replayA??0),0);
-  const speed=clamp(b.animSpeed??b.speed??b.replaySpeed??0,0,13),stance=b.stance||'stand',air=(b.z||0)>.015;
-  let selected=b.corpse?'death':b.inspection?'idle':stance==='slide'?'slide':stance==='prone'?'prone':air?'jump':stance==='crouch'?(speed>.15?'crouch':'crouchIdle'):speed<.16?'idle':speed<2.8?'walk':speed<7.9?'jog':'run';
-  if(!a.actions[selected])selected='idle';
-  const target={};for(let k of Object.keys(a.actions))target[k]=0;target[selected]=1;
-  if(!b.corpse&&!b.inspection&&!b.training&&!air&&stance!=='slide'&&stance!=='prone'){
-   target.armed=b.reload?0:(speed>8?.35:.88);target.armReload=b.reload?1:0;
+  tacticalMotion(a,b,dt,state);
+  if(b.corpse){
+   const alpha=clamp(b.opacity??1,0,1);
+   for(const m of a.materials){m.transparent=alpha<.999;m.opacity=alpha;m.depthWrite=alpha>.45;}
+   a.shadow.visible=false;
+  }else{
+   for(const m of a.materials){m.transparent=false;m.opacity=1;m.depthWrite=true;}
+   a.shadow.visible=true;cacheHitPose(a,b);
   }
-  if(b.corpse&&!a.death){a.actions.death?.reset().play();a.death=true}
-  if(!b.corpse)a.death=false;
-  for(const [k,act] of Object.entries(a.actions)){
-   let current=a.weights[k]||0,goal=target[k]||0,blend=b.corpse?1:1-Math.exp(-Math.max(dt,.001)*12);
-   if(!a.initialized)current=goal;
-   current+= (goal-current)*blend;a.weights[k]=current;act.setEffectiveWeight(current);
-   let timescale=k==='walk'?clamp(speed/1.65,.65,1.5):k==='jog'?clamp(speed/5.5,.65,1.45):k==='run'?clamp(speed/9.0,.8,1.35):1;
-   act.setEffectiveTimeScale(timescale);
-  }
-  a.initialized=true;
-  if(b.corpse&&a.actions.death){
-   const act=a.actions.death,clip=act.getClip();act.paused=true;act.time=clamp((b.deathAge||0)/.95,0,1)*Math.max(0,clip.duration-.001);
-  }else if(a.actions.death)a.actions.death.paused=false;
-  if(b.reload&&a.actions.armReload){const act=a.actions.armReload;act.paused=true;act.time=clamp(b.reloadProgress||0,0,.999)*act.getClip().duration;}else if(a.actions.armReload)a.actions.armReload.paused=false;
-  a.mixer.update(dt);
-  // Use the authored low crouch clip as a temporary prone/slide substitute. A
-  // fully authored prone locomotion and physical ragdoll are not claimed here.
-  if(stance==='prone'&&!b.corpse){a.rig.rotation.x=-Math.PI/2*.78;a.rig.position.set(0,.13,0)}else{a.rig.rotation.set(0,0,0);a.rig.position.set(0,0,0)}
-  if(b.corpse){const alpha=clamp(b.opacity??1,0,1);for(let m of a.materials){m.transparent=alpha<.999;m.opacity=alpha;m.depthWrite=alpha>.45;}a.shadow.visible=false}else{for(let m of a.materials){m.transparent=false;m.opacity=1;m.depthWrite=true}a.shadow.visible=true}
-  a.root.updateMatrixWorld(true);
-  if(b.corpse&&(b.deathAge||0)>=.24&&!a.ragdollFailed){
-   try{if(!a.ragdoll)a.ragdoll=makeRagdoll(a,b,b.studio?[]:state.map);if(a.ragdoll){a.ragdoll.lastAge=b.deathAge||0;a.ragdoll.apply(dt)}}catch(e){a.ragdoll=null;a.ragdollFailed=true;console.warn('Death physics fallback',e)}
-  }
-  a.root.updateMatrixWorld(true);
-  if(!b.corpse)cacheHitPose(a,b);
   if(hidden){a.root.visible=false;return;}
   attachGun(a,b,state.weapons[b.slot||0]||state.weapons[0]);
  }
