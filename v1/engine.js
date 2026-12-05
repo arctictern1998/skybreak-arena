@@ -12,7 +12,7 @@ const MAIN=['pelvis','spine_01','spine_02','spine_03','neck_01','Head','clavicle
 const NEXT={pelvis:'spine_01',spine_01:'spine_02',spine_02:'spine_03',spine_03:'neck_01',neck_01:'Head',clavicle_l:'upperarm_l',clavicle_r:'upperarm_r',upperarm_l:'lowerarm_l',upperarm_r:'lowerarm_r',lowerarm_l:'hand_l',lowerarm_r:'hand_r',hand_l:'middle_01_l',hand_r:'middle_01_r',thigh_l:'calf_l',thigh_r:'calf_r',calf_l:'foot_l',calf_r:'foot_r',foot_l:'ball_l',foot_r:'ball_r'};
 const CLIPS={idle:'Idle_Loop',walk:'Walk_Loop',jog:'Jog_Fwd_Loop',run:'Sprint_Loop',crouchIdle:'Crouch_Idle_Loop',crouch:'Crouch_Fwd_Loop',jump:'Jump_Loop',land:'Jump_Land',slide:'Roll',prone:'Crouch_Idle_Loop',aim:'Pistol_Idle_Loop',reload:'Pistol_Reload',death:'Death01'};
 const loader=new GLTFLoader();
-const status={engine:'Three.js r170',motion:'loading',human:'loading',robot:'loading'};
+const status={engine:'Three.js r170',physics:window.CANNON?'Cannon 0.6.2':'authored death fallback',motion:'loading',human:'loading',robot:'loading'};
 let motion=null,templates={},revision=0;
 const findSkin=o=>{let m=null;o.traverse(x=>{if(!m&&x.isSkinnedMesh)m=x});return m};
 const mapBones=s=>Object.fromEntries(s.bones.map(b=>[b.name,b]));
@@ -78,7 +78,7 @@ function buildPaidTemplate(type,asset,library){
  // Bone positions establish side signs; glTF coordinate conventions can differ.
  const leftSign=Math.sign(bonePos(bones.upperarm_l).x)||-1;
  const group=new THREE.Group();group.add(rig);
- sourceSkin.visible=false;
+ rig.traverse(o=>{if(o.isMesh)o.visible=false});
  for(const {geom,material} of paid.parts){
   const p=geom.attributes.position,ids=new Uint16Array(p.count*4),weights=new Float32Array(p.count*4);
   const q=V(),near=V();
@@ -142,6 +142,65 @@ function makeLights(scene){
  let l=new THREE.DirectionalLight(0xffead0,3.0);l.position.set(-8,15,-9);scene.add(l);
  let rim=new THREE.DirectionalLight(0x86baff,1.1);rim.position.set(7,5,12);scene.add(rim);
 }
+
+// Articulated rigid-body death: 13 bodies, cone/twist joints, gravity and
+// collision with the ground and nearby existing gameplay wall cells.
+// Existing gameplay remains deterministic; this is a presentation-only simulation.
+function makeRagdoll(actor,b,map){
+ const C=window.CANNON;if(!C)return null;
+ const world=new C.World();world.gravity.set(0,-4.905,0);world.broadphase=new C.NaiveBroadphase();world.solver.iterations=12;world.solver.tolerance=.002;
+ world.defaultContactMaterial.friction=.62;world.defaultContactMaterial.restitution=.025;
+ const cv=v=>new C.Vec3(v.x,v.y,v.z),cq=q=>new C.Quaternion(q.x,q.y,q.z,q.w),tv=v=>V(v.x,v.y,v.z),tq=q=>new THREE.Quaternion(q.x,q.y,q.z,q.w);
+ function staticBox(x,y,z,half){const p=new C.Body({mass:0,position:new C.Vec3(x,y,z),collisionFilterGroup:1,collisionFilterMask:2});p.addShape(new C.Box(new C.Vec3(...half)));world.addBody(p)}
+ staticBox(b.x,-.12,b.y,[2.7,.12,2.7]);
+ for(let z=Math.max(0,Math.floor(b.y)-2);z<=Math.min(map.length-1,Math.floor(b.y)+2);z++)for(let x=Math.max(0,Math.floor(b.x)-2);x<=Math.min(map[z].length-1,Math.floor(b.x)+2);x++)if(map[z][x])staticBox(x+.5,.5,z+.5,[.5,.5,.5]);
+ actor.root.updateMatrixWorld(true);
+ const items=[],by={},radius=b.bodyType==='robot'?1.08:.94;
+ const defs=[
+ ['pelvis','spine_01',null,.080,.064,3.3,1.2],
+ ['spine_02','neck_01','pelvis',.096,.075,4.0,.85],
+ ['Head',null,'spine_02',.057,.057,1.0,.65],
+ ['upperarm_l','lowerarm_l','spine_02',.036,.033,.82,1.7],
+ ['lowerarm_l','hand_l','upperarm_l',.028,.026,.63,1.4],
+ ['upperarm_r','lowerarm_r','spine_02',.036,.033,.82,1.7],
+ ['lowerarm_r','hand_r','upperarm_r',.028,.026,.63,1.4],
+ ['thigh_l','calf_l','pelvis',.053,.047,1.8,1.1],
+ ['calf_l','foot_l','thigh_l',.037,.035,1.2,1.4],
+ ['foot_l','ball_l','calf_l',.036,.029,.5,.65],
+ ['thigh_r','calf_r','pelvis',.053,.047,1.8,1.1],
+ ['calf_r','foot_r','thigh_r',.037,.035,1.2,1.4],
+ ['foot_r','ball_r','calf_r',.036,.029,.5,.65]];
+ const fallYaw=(b.a??0)+(b.fallDirection??Math.PI),moveYaw=b.animMoveA??b.replayMoveA??b.a??0,vel=clamp((b.animSpeed||0)*.20,0,1.2);
+ const impulse=V(Math.cos(fallYaw)*.38+Math.cos(moveYaw)*vel,-.20,Math.sin(fallYaw)*.38+Math.sin(moveYaw)*vel);
+ for(const [name,child,parent,rx,rz,mass,limit] of defs){
+  const bone=actor.bones[name];if(!bone)throw Error('missing ragdoll bone '+name);
+  const a=bonePos(bone),end=child&&actor.bones[child]?bonePos(actor.bones[child]):a.clone().add(V(0,.075,0));
+  const axis=end.clone().sub(a),len=Math.max(.055,axis.length()),mid=a.clone().add(end).multiplyScalar(.5);
+  const q=new THREE.Quaternion().setFromUnitVectors(up,axis.normalize()),body=new C.Body({mass,position:cv(mid),quaternion:cq(q),linearDamping:.31,angularDamping:.60,collisionFilterGroup:2,collisionFilterMask:1});
+  if(name==='Head')body.addShape(new C.Sphere(rx*radius));else body.addShape(new C.Box(new C.Vec3(rx*radius,Math.max(.025,len*.47),rz*radius)));
+  body.velocity.copy(cv(impulse.clone().multiplyScalar(name==='pelvis'?1:.83)));body.angularVelocity.set(Math.sin(fallYaw)*.95,0,-Math.cos(fallYaw)*.95);world.addBody(body);
+  const inv=q.clone().invert(),offset=a.clone().sub(mid).applyQuaternion(inv),rotation=inv.clone().multiply(bone.getWorldQuaternion(new THREE.Quaternion()));
+  let item={name,bone,body,offset,rotation,depth:0};for(let p=bone.parent;p;p=p.parent)item.depth++;
+  items.push(item);by[name]=item;
+  if(parent&&by[parent]){
+   let pa=by[parent].body,pb=body,anchor=cv(a),pivotA=new C.Vec3(),pivotB=new C.Vec3();pa.pointToLocalFrame(anchor,pivotA);pb.pointToLocalFrame(anchor,pivotB);
+   let shared=axis.clone().normalize(),axisA=shared.clone().applyQuaternion(tq(pa.quaternion).invert()),axisB=shared.clone().applyQuaternion(q.clone().invert());
+   const joint=new C.ConeTwistConstraint(pa,pb,{pivotA,pivotB,axisA:cv(axisA),axisB:cv(axisB),angle:limit,twistAngle:.85,maxForce:1200,collideConnected:false});world.addConstraint(joint);
+  }
+ }
+ items.sort((a,b)=>a.depth-b.depth);
+ return {world,items,acc:0,lastAge:b.deathAge||0,elapsed:0,apply(dt){
+  this.acc+=clamp(dt,0,.05);
+  for(let i=0;this.acc>=1/60&&i<4;i++){world.step(1/60);this.acc-=1/60;this.elapsed+=1/60}
+  for(const item of items){
+   const {bone,body,offset,rotation}=item,q=tq(body.quaternion),p=tv(body.position).add(offset.clone().applyQuaternion(q)),rot=q.multiply(rotation);
+   if(![p.x,p.y,p.z,rot.x,rot.y,rot.z,rot.w].every(Number.isFinite)||p.distanceTo(actor.root.position)>3.5)throw Error('ragdoll unstable');
+   bone.parent.updateWorldMatrix(true,false);bone.position.copy(bone.parent.worldToLocal(p));
+   bone.quaternion.copy(bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(rot));bone.updateMatrixWorld(true);
+  }
+ }};
+}
+
 function createRenderer(bridge){
  const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true,powerPreference:'high-performance'});
  renderer.setPixelRatio(1);renderer.setClearColor(0x000000,0);renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;renderer.autoClear=false;
@@ -204,6 +263,30 @@ function createRenderer(bridge){
   actorRoot.add(root);
   return {root,rig,bones,mixer,actions,materials,type,generated:t.generated,revision,seen:0,weights:{},gun:null,gunKey:'',shadow,death:false};
  }
+
+ const hitCache=new WeakMap();
+ function cacheHitPose(a,b){
+  const bn=a.bones,local=k=>a.root.worldToLocal(bn[k].getWorldPosition(V())),shapes=[],scale=b.bodyType==='robot'?1:.88;
+  function seg(region,n1,n2,rx,rz,offset=0){
+   if(!bn[n1]||!bn[n2])return;
+   const p=local(n1),q=local(n2),d=q.clone().sub(p),L=d.length(),y=d.normalize();if(L<.001)return;
+   let x=V(0,0,1).addScaledVector(y,-y.z);if(x.lengthSq()<.0001)x=V(1,0,0).addScaledVector(y,-y.x);x.normalize();const z=x.clone().cross(y).normalize();
+   shapes.push({region,center:p.clone().add(q).multiplyScalar(.5).addScaledVector(y,offset),axes:[x,y,z],r:[rx*scale,Math.max(.025,L*.58),rz*scale]});
+  }
+  seg('abdomen','pelvis','spine_02',.060,.10);seg('chest','spine_02','neck_01',.075,.115);seg('neck','neck_01','Head',.025,.027);
+  if(bn.Head)shapes.push({region:'head',center:local('Head').add(V(0,.030,0)),axes:[V(1,0,0),V(0,1,0),V(0,0,1)],r:[.062*scale,.064,.066*scale]});
+  for(let side of ['l','r']){
+   seg('upperArm','upperarm_'+side,'lowerarm_'+side,.037,.038);seg('forearm','lowerarm_'+side,'hand_'+side,.031,.031);seg('hand','hand_'+side,'middle_01_'+side,.029,.025);
+   seg('thigh','thigh_'+side,'calf_'+side,.051,.048);seg('shin','calf_'+side,'foot_'+side,.037,.034);seg('foot','foot_'+side,'ball_'+side,.037,.028);
+  }
+  hitCache.set(b,shapes);
+ }
+ function hitShapes(b){
+  const a=hitCache.get(b);if(!a||!a.length||!b.alive)return null;
+  const yaw=Math.PI/2-(b.a??b.replayA??0),q=new THREE.Quaternion().setFromAxisAngle(up,yaw),pos=V(b.x,b.z||0,b.y);
+  return a.map((s,i)=>({part:s.region,partId:i,region:s.region,center:s.center.clone().applyQuaternion(q).add(pos).toArray(),axes:s.axes.map(v=>v.clone().applyQuaternion(q).toArray()),r:s.r.slice()}));
+ }
+
  function actorKey(b,i){return b.studio?'studio:'+b.bodyType:b.corpse?'corpse:'+String(b.replayLife??i)+':'+i:b.replayLife?'life:'+b.replayLife:'actor:'+i;}
  function weaponPart(w,aim,type,third=false){
   let key=w.kind+':'+aim+':'+type+':'+third,old=weaponCache.get(key);if(old)return old;
@@ -224,7 +307,7 @@ function createRenderer(bridge){
   // not yet available; pistol arm clips are used as an interim upper-body layer.
   const h=actor.root.worldToLocal(hand.getWorldPosition(V()));
   const a=Number(b.pitchNorm||0),roll=b.reload?-.22*Math.sin(Math.PI*(b.reloadProgress||0)):0;
-  g.rotation.set(roll,Math.PI/2,0,'YXZ');
+  g.rotation.set(roll,-Math.PI/2,0,'YXZ');
   const anchor=V(({AR:.52,SMG:.53,SR:.57,SG:.54}[w.kind]||.52)*.38,-.239*.38,.10*.38).applyQuaternion(g.quaternion);
   g.position.copy(h).sub(anchor);g.position.y+=.007;
  }
@@ -232,7 +315,7 @@ function createRenderer(bridge){
   const type=b.bodyType==='robot'?'robot':'human',key=actorKey(b,i);
   let a=actorMap.get(key);if(a&&(a.type!==type||a.revision!==revision)){disposeActor(a);actorMap.delete(key);a=null}
   if(!a){a=createActor(type);if(!a)return;actorMap.set(key,a)}
-  a.seen=frameSeen;a.root.visible=!!(b.alive||b.corpse);if(!a.root.visible)return;
+  a.seen=frameSeen;if(a.ragdoll&&(!b.corpse||(b.deathAge||0)<a.ragdoll.lastAge)){disposeActor(a);a=createActor(type);if(!a){actorMap.delete(key);return}actorMap.set(key,a);a.seen=frameSeen;}a.root.visible=!!(b.alive||b.corpse);if(!a.root.visible)return;
   a.root.position.set(b.x,b.z||0,b.y);a.root.rotation.set(0,Math.PI/2-(b.a??b.replayA??0),0);
   const speed=clamp(b.animSpeed??b.speed??b.replaySpeed??0,0,13),stance=b.stance||'stand',air=(b.z||0)>.015;
   let selected=b.corpse?'death':b.inspection?'idle':stance==='slide'?'slide':stance==='prone'?'prone':air?'jump':stance==='crouch'?(speed>.15?'crouch':'crouchIdle'):speed<.16?'idle':speed<2.8?'walk':speed<7.9?'jog':'run';
@@ -261,23 +344,28 @@ function createRenderer(bridge){
   if(stance==='prone'&&!b.corpse){a.rig.rotation.x=-Math.PI/2*.78;a.rig.position.set(0,.13,0)}else{a.rig.rotation.set(0,0,0);a.rig.position.set(0,0,0)}
   if(b.corpse){const alpha=clamp(b.opacity??1,0,1);for(let m of a.materials){m.transparent=alpha<.999;m.opacity=alpha;m.depthWrite=alpha>.45;}a.shadow.visible=false}else{for(let m of a.materials){m.transparent=false;m.opacity=1;m.depthWrite=true}a.shadow.visible=true}
   a.root.updateMatrixWorld(true);
+  if(b.corpse&&(b.deathAge||0)>=.24&&!a.ragdollFailed){
+   try{if(!a.ragdoll)a.ragdoll=makeRagdoll(a,b,b.studio?[]:state.map);if(a.ragdoll){a.ragdoll.lastAge=b.deathAge||0;a.ragdoll.apply(dt)}}catch(e){a.ragdoll=null;a.ragdollFailed=true;console.warn('Death physics fallback',e)}
+  }
+  a.root.updateMatrixWorld(true);
+  if(!b.corpse)cacheHitPose(a,b);
   attachGun(a,b,state.weapons[b.slot||0]||state.weapons[0]);
  }
  function setupFP(w,aim,type){
   let key=w.kind+':'+aim+':'+type;if(activeFP?.key===key)return activeFP;
   vmRoot.clear();
   const p=weaponPart(w,aim,type),group=new THREE.Group(),base=p.base.clone(),mag=p.mag.clone(),left=p.left.clone(),arm=p.arm.clone();
-  group.add(base,mag,left,arm);vmRoot.add(group);
+  group.add(base,mag,left,arm);let muzzle=new THREE.Mesh(new THREE.SphereGeometry(.04,7,5),new THREE.MeshBasicMaterial({color:0xffc36c}));muzzle.position.copy(A(p.m.tr([p.m.front+.04,p.m.shroudY,0])));muzzle.scale.set(2.4,.8,.8);muzzle.visible=false;group.add(muzzle);vmRoot.add(group);
   const armMat=std(type==='robot'?0x4d5860:0x55594f,.7,type==='robot'?.35:.08),armGeo=new THREE.CylinderGeometry(.058,.075,1,8);
   let upper=new THREE.Mesh(armGeo,armMat),fore=new THREE.Mesh(armGeo,armMat);group.add(upper,fore);upper.visible=fore.visible=false;
-  activeFP={key,p,group,base,mag,left,arm,upper,fore};return activeFP;
+  activeFP={key,p,group,base,mag,left,arm,upper,fore,muzzle};return activeFP;
  }
  function setSegment(mesh,a,b){let d=b.clone().sub(a);mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.scale.set(1,d.length(),1);mesh.quaternion.setFromUnitVectors(up,d.normalize())}
  function renderFP(state,aim){
   const b=state.player,w=state.weapons[b.slot];if(!w||!b.alive)return;if(aim&&w.kind==='SR'&&!b.reloading)return;
   let v=setupFP(w,aim,b.bodyType==='robot'?'robot':'human'),m=v.p.m,phase=b.visualPhase||0,speed=clamp((b.animSpeed||0)/7,0,1),rp=b.reloading?clamp(1-(b.reloading-state.elapsed)/w.reload,0,1):0;
   v.group.rotation.set(0,0,0);v.group.position.set(0,aim?0:-Math.cos(phase*2)*.013*speed,aim?0:Math.sin(phase)*.012*speed);
-  v.mag.position.set(0,0,0);v.left.position.set(0,0,0);v.arm.visible=true;v.mag.visible=true;v.upper.visible=v.fore.visible=false;
+  v.muzzle.visible=!!state.flash&&!b.reloading;v.mag.position.set(0,0,0);v.left.position.set(0,0,0);v.arm.visible=true;v.mag.visible=true;v.upper.visible=v.fore.visible=false;
   if(b.reloading){
    let support=[m.palmX-.07,-.217,-.10],mo=bridge.reloadMotion(rp,support,[m.mx+.01,-.31,-.065],[m.rear+.24,-.045,-.065]),pivot=A(m.tr([m.rear+.13,-.239,.10]));
    const q=new THREE.Quaternion().setFromAxisAngle(V(0,0,1),mo.pitch).multiply(new THREE.Quaternion().setFromAxisAngle(V(1,0,0),mo.roll));
@@ -289,6 +377,7 @@ function createRenderer(bridge){
   renderer.clearDepth();renderer.render(fpScene,fpCamera);
  }
  const fxMat=new THREE.MeshBasicMaterial({color:0xffbc74});const fxGeo=new THREE.SphereGeometry(.015,5,4);
+ const holeMat=new THREE.MeshBasicMaterial({color:0x172128});const holeGeo=new THREE.CircleGeometry(.010,12);const holePool=Array.from({length:120},()=>{let m=new THREE.Mesh(holeGeo,holeMat);fxRoot.add(m);m.visible=false;return m});
  const fxPool=Array.from({length:36},()=>{let m=new THREE.Mesh(fxGeo,fxMat);fxRoot.add(m);m.visible=false;return m});
  function frame(cam,actors,aim,eye,weapon,studio=false){
   const st=bridge.state();let w=Math.max(240,Math.round(st.W*(st.quality==='low'?.65:st.scale))),h=Math.max(160,Math.round(st.H*(st.quality==='low'?.65:st.scale)));
@@ -303,10 +392,11 @@ function createRenderer(bridge){
   actors.forEach((b,i)=>{if((b.alive||b.corpse)&&Math.hypot(b.x-cam.x,b.y-cam.y)<45)animateActor(b,i,dt,st)});
   for(const [k,a] of actorMap){if(a.seen!==frameSeen){disposeActor(a);actorMap.delete(k)}}
   fxPool.forEach((m,i)=>{let f=!studio&&st.fx[i],t=f?st.elapsed-f.t:1;m.visible=!!f&&t>=0&&t<.32;if(m.visible){m.position.set(f.x,f.z+t*.3,f.y);m.scale.setScalar(Math.max(.1,1-t/.32))}});
+  holePool.forEach((m,i)=>{let h=!studio&&st.holes[st.holes.length-1-i];m.visible=!!h;if(h){m.position.set(h.point[0]+h.side*.003,h.point[1],h.point[2]);m.rotation.y=h.side*Math.PI/2;}});
   renderer.clear(true,true,true);renderer.render(scene,camera);if(weapon)renderFP(st,aim);
   bridge.composite(canvas);
   return true;
  }
- return {frame,canvas,assetStatus:status,engine:'Three.js '+THREE.REVISION};
+ return {frame,canvas,hitShapes,assetStatus:status,engine:'Three.js '+THREE.REVISION};
 }
 window.SkybreakV1={createRenderer,status,build:BUILD};
