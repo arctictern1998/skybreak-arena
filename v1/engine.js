@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.module.js';
 import {GLTFLoader} from './vendor/GLTFLoader.js';
 import {clone as cloneRig} from './vendor/SkeletonUtils.js';
 
-const BUILD='1.0.0-alpha.4';
+const BUILD='1.0.0-alpha.5';
 const ASSETS={human:'https://v3b.fal.media/files/b/0ab5340f/MxdiszWS4cd_vt89hbal3_base_basic_pbr.glb',robot:'https://v3b.fal.media/files/b/0ab53411/2BQnHCqRE62R05QnR3ddu_base_basic_pbr.glb'};
 const V=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z), A=a=>V(...a);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -305,11 +305,69 @@ function createRenderer(bridge){
    const hip=points['thigh_'+side],knee=points['calf_'+side],ankle=points['foot_'+side],toe=points['ball_'+side];
    legs[side]={length:hip.distanceTo(knee)+knee.distanceTo(ankle),side:Math.sign(hip.x-points.pelvis.x)|| (side==='l'?-1:1),ankle:clamp(ankle.y, .025,.075),x:ankle.x-points.pelvis.x,z:ankle.z-points.pelvis.z,toe:toe.clone().sub(ankle)};
   }
-  a.tactical={rest,points,legs,blend:null};
+  const headRotation=a.root.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(bn.Head.getWorldQuaternion(new THREE.Quaternion()));
+  a.tactical={rest,points,legs,headRotation,blend:null};
  }
  function restoreTactical(a){
   a.rig.rotation.set(0,0,0);a.rig.position.set(0,0,0);
   for(const [name,v] of Object.entries(a.tactical.rest)){const b=a.bones[name];b.position.copy(v.p);b.quaternion.copy(v.q);b.scale.copy(v.s);}
+  a.root.updateMatrixWorld(true);
+ }
+ // A separate ground-aligned prone pose, not a shortened standing or kneeling pose.
+ function applyProne(a,b,w,state){
+  if(w<.001)return;
+  const t=a.tactical,bn=a.bones;
+  const old={};for(const [k,v] of Object.entries(bn))old[k]={p:v.position.clone(),q:v.quaternion.clone()};
+  const oldRigQ=a.rig.quaternion.clone(),oldRigP=a.rig.position.clone();
+  restoreTactical(a);
+  // Rotate the entire neutral body onto its stomach. In actor coordinates +Z
+  // is forward; this rotation makes the spine horizontal and the face down.
+  a.rig.rotation.x=Math.PI/2;
+  a.rig.position.set(0,.105+t.points.pelvis.z,-t.points.pelvis.y);
+  a.root.updateMatrixWorld(true);
+  const hip=localPoint(a,'pelvis');
+  const moving=clamp((b.animSpeed??b.speed??0)/2.1,0,1),phase=b.visualPhase||0;
+  for(const [i,side] of ['l','r'].entries()){
+   const leg=t.legs[side],h=localPoint(a,'thigh_'+side);
+   const deltaX=leg.side*(.035+.008*moving*Math.sin(phase+i*Math.PI));
+   const ankleY=.039+.009*moving*Math.max(0,Math.sin(phase+i*Math.PI));
+   const dz=Math.sqrt(Math.max(.001,(leg.length*.985)**2-deltaX**2-(h.y-ankleY)**2));
+   const foot=V(h.x+deltaX,ankleY,h.z-dz);
+   // Nearly straight legs: a shallow outward bend, never a raised knee.
+   limb(a,'thigh_'+side,'calf_'+side,'foot_'+side,foot,V(leg.side*.85,-.12,0));
+   aimBone(a,'foot_'+side,'ball_'+side,V(0,-.12,-1));
+  }
+  // Raise only the neck/head enough to see forward, keeping the chest flat.
+  aimBone(a,'neck_01','Head',V(0,.52,1));
+  const head=bn.Head,worldHead=a.root.getWorldQuaternion(new THREE.Quaternion()).multiply(t.headRotation);
+  head.quaternion.copy(head.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(worldHead));
+  head.updateMatrixWorld(true);
+  const neck=localPoint(a,'neck_01'),right=localPoint(a,'upperarm_r'),left=localPoint(a,'upperarm_l');
+  const sign=Math.sign(right.x-left.x)||1;
+  const weapon=state.weapons[b.slot||0]||state.weapons[0],kind=weapon.kind;
+  const distance=({AR:.103,SMG:.046,SR:.114,SG:.106})[kind]||.10;
+  const grip=V(neck.x+sign*.05,.095,neck.z+.085),support=grip.clone().add(V(-sign*.085,-.012,distance));
+  const reload=!!(b.reload||b.reloading),rp=clamp(b.reloadProgress??(b.reloading?1-(b.reloading-state.elapsed)/(weapon.reload||1):0),0,1);
+  if(reload){const arc=Math.sin(Math.PI*rp);support.y+=.04*arc;support.z-=.055*arc;}
+  for(const [side,hand] of [['r',grip],['l',support]]){
+   const lateral=side==='r'?sign:-sign;
+   limb(a,'upperarm_'+side,'lowerarm_'+side,'hand_'+side,hand,V(lateral*.9,-.7,-.1));
+   if(bn['middle_01_'+side])aimBone(a,'hand_'+side,'middle_01_'+side,V(0,-.6,.8));
+  }
+  // Blend local joint transforms and the body pitch across posture changes.
+  for(const [k,v] of Object.entries(bn)){
+   v.position.lerp(old[k].p,1-w);
+   v.quaternion.slerp(old[k].q,1-w);
+  }
+  a.rig.quaternion.slerp(oldRigQ,1-w);
+  a.rig.position.lerp(oldRigP,1-w);
+  a.root.updateMatrixWorld(true);
+  // Correct actual bone contact points against the floor, not model height.
+  let lowest=Infinity;
+  for(const [name,r] of [['pelvis',.060],['spine_02',.065],['spine_03',.065],['Head',.064],['thigh_l',.039],['thigh_r',.039],['calf_l',.031],['calf_r',.031],['foot_l',.024],['foot_r',.024],['ball_l',.016],['ball_r',.016],['lowerarm_l',.026],['lowerarm_r',.026],['hand_l',.023],['hand_r',.023]]){
+   if(bn[name])lowest=Math.min(lowest,localPoint(a,name).y-r);
+  }
+  if(Number.isFinite(lowest))a.rig.position.y+=lowest<0?-lowest:-Math.min(lowest,.03)*w;
   a.root.updateMatrixWorld(true);
  }
  function tacticalMotion(a,b,dt,state){
@@ -403,6 +461,7 @@ function createRenderer(bridge){
    limb(a,'upperarm_'+side,'lowerarm_'+side,'hand_'+side,hand,V(sign*.45,-1,.12));
    if(bn['middle_01_'+side])aimBone(a,'hand_'+side,'middle_01_'+side,b.inspection||dead?V(sign*.1,-1,.12):V(0,-.82,.30));
   }
+  if(!dead)applyProne(a,b,prone,state);
   a.root.updateMatrixWorld(true);
   if(dead){
    // Directional, damped collapse. No live ragdoll handover or repeated impulse.
