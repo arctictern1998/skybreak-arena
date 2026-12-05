@@ -248,7 +248,7 @@ function createRenderer(bridge){
   const clips=motion.animations;
   for(const [name,clipName] of Object.entries(CLIPS)){
    const clip=clips.find(c=>c.name===clipName);if(!clip)continue;
-   let a=mixer.clipAction(clip);a.enabled=true;a.setEffectiveWeight(0);a.setEffectiveTimeScale(1);
+   let a=mixer.clipAction(clip.clone());a.enabled=true;a.setEffectiveWeight(0);a.setEffectiveTimeScale(1);
    if(name==='death'||name==='land'){a.setLoop(THREE.LoopOnce,1);a.clampWhenFinished=true}
    a.play();actions[name]=a;
   }
@@ -287,7 +287,7 @@ function createRenderer(bridge){
   return a.map((s,i)=>({part:s.region,partId:i,region:s.region,center:s.center.clone().applyQuaternion(q).add(pos).toArray(),axes:s.axes.map(v=>v.clone().applyQuaternion(q).toArray()),r:s.r.slice()}));
  }
 
- function actorKey(b,i){return b.studio?'studio:'+b.bodyType:b.corpse?'corpse:'+String(b.replayLife??i)+':'+i:b.replayLife?'life:'+b.replayLife:'actor:'+i;}
+ function actorKey(b,i){return b.studio?'studio:'+b.bodyType:b.corpse?'corpse:'+String(b.replayLife??i):b.replayLife?'life:'+b.replayLife:'actor:'+i;}
  function weaponPart(w,aim,type,third=false){
   let key=w.kind+':'+aim+':'+type+':'+third,old=weaponCache.get(key);if(old)return old;
   let m=bridge.weaponGeometry(w,aim,third,type),a=m.out;
